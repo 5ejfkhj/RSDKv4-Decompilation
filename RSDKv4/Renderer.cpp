@@ -275,31 +275,193 @@ void SetRenderVertexColor(byte r, byte g, byte b)
 
 #undef near
 #undef far
+
+#if RETRO_USING_OPENGL
+static GLuint glProgScene     = 0;
+static GLuint glProgLanczos   = 0;
+static float glProjMatrix[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+
+static GLint locSceneMVP       = -1;
+static GLint locSceneUseTex    = -1;
+static GLint locSceneUseColor  = -1;
+static GLint locSceneUseNormal = -1;
+static GLint locSceneTex       = -1;
+static GLint attrScenePos      = -1;
+static GLint attrSceneNormal   = -1;
+static GLint attrSceneUV       = -1;
+static GLint attrSceneColor    = -1;
+
+static GLint locLanczosMVP     = -1;
+static GLint locLanczosTex     = -1;
+static GLint locLanczosSrcSize = -1;
+static GLint locLanczosOutSize = -1;
+static GLint locLanczosScreenY = -1;
+static GLint attrLanczosPos    = -1;
+static GLint attrLanczosUV     = -1;
+static GLint attrLanczosColor  = -1;
+
+static GLuint CompileGLShader(GLenum type, const char *src)
+{
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512];
+        glGetShaderInfoLog(s, sizeof(log), NULL, log);
+        PrintLog("GL Shader Compile Error: %s", log);
+    }
+    return s;
+}
+
+static void InitGLShaders()
+{
+    if (glProgScene != 0)
+        return;
+
+    const char *sceneVS =
+        "#version 100\n"
+        "attribute vec3 a_pos;\n"
+        "attribute vec3 a_normal;\n"
+        "attribute vec2 a_uv;\n"
+        "attribute vec4 a_color;\n"
+        "uniform mat4 u_mvp;\n"
+        "uniform int u_useNormal;\n"
+        "varying vec2 v_uv;\n"
+        "varying vec4 v_color;\n"
+        "void main() {\n"
+        "    gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
+        "    v_uv = a_uv;\n"
+        "    if (u_useNormal == 1) {\n"
+        "        float diff = max(dot(normalize(a_normal), vec3(0.0, 0.0, 1.0)), 0.0);\n"
+        "        vec3 lit = clamp(vec3(2.0) + vec3(diff), 0.0, 1.0);\n"
+        "        v_color = vec4(lit, 1.0);\n"
+        "    } else {\n"
+        "        v_color = a_color;\n"
+        "    }\n"
+        "}\n";
+
+    const char *sceneFS =
+        "#version 100\n"
+        "precision mediump float;\n"
+        "varying vec2 v_uv;\n"
+        "varying vec4 v_color;\n"
+        "uniform sampler2D u_tex;\n"
+        "uniform int u_useTex;\n"
+        "uniform int u_useColor;\n"
+        "void main() {\n"
+        "    vec4 col = (u_useColor == 1) ? v_color : vec4(1.0);\n"
+        "    if (u_useTex == 1)\n"
+        "        col *= texture2D(u_tex, v_uv);\n"
+        "    gl_FragColor = col;\n"
+        "}\n";
+
+    GLuint vs = CompileGLShader(GL_VERTEX_SHADER, sceneVS);
+    GLuint fs = CompileGLShader(GL_FRAGMENT_SHADER, sceneFS);
+    glProgScene = glCreateProgram();
+    glAttachShader(glProgScene, vs);
+    glAttachShader(glProgScene, fs);
+    glLinkProgram(glProgScene);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+
+    locSceneMVP       = glGetUniformLocation(glProgScene, "u_mvp");
+    locSceneUseTex    = glGetUniformLocation(glProgScene, "u_useTex");
+    locSceneUseColor  = glGetUniformLocation(glProgScene, "u_useColor");
+    locSceneUseNormal = glGetUniformLocation(glProgScene, "u_useNormal");
+    locSceneTex       = glGetUniformLocation(glProgScene, "u_tex");
+    attrScenePos      = glGetAttribLocation(glProgScene, "a_pos");
+    attrSceneNormal   = glGetAttribLocation(glProgScene, "a_normal");
+    attrSceneUV       = glGetAttribLocation(glProgScene, "a_uv");
+    attrSceneColor    = glGetAttribLocation(glProgScene, "a_color");
+
+    const char *lanczosVS =
+        "#version 100\n"
+        "attribute vec3 a_pos;\n"
+        "attribute vec2 a_uv;\n"
+        "attribute vec4 a_color;\n"
+        "uniform mat4 u_mvp;\n"
+        "varying vec2 v_uv;\n"
+        "varying vec4 v_color;\n"
+        "void main() {\n"
+        "    gl_Position = u_mvp * vec4(a_pos, 1.0);\n"
+        "    v_uv = a_uv;\n"
+        "    v_color = a_color;\n"
+        "}\n";
+
+    const char *lanczosFS =
+        "#version 100\n"
+        "precision highp float;\n"
+        "varying vec2 v_uv;\n"
+        "varying vec4 v_color;\n"
+        "uniform sampler2D u_tex;\n"
+        "uniform vec2 u_sourceSize;\n"
+        "uniform vec2 u_outputSize;\n"
+        "uniform float u_screenY;\n"
+        "vec4 lanczos2_fast(vec4 x) {\n"
+        "    x = min(abs(x), 2.0);\n"
+        "    vec4 x2 = x * x;\n"
+        "    vec4 w1 = (1.1667 * x - 2.1667) * x2 + 1.0;\n"
+        "    vec4 w2 = ((-0.3889 * x + 1.9444) * x - 3.1111) * x + 1.5556;\n"
+        "    return mix(w1, w2, step(1.0, x));\n"
+        "}\n"
+        "void main() {\n"
+        "    float prescale = max(1.0, floor(u_outputSize.y / u_screenY));\n"
+        "    vec2 virtual_size = u_sourceSize * prescale;\n"
+        "    vec2 v_texel = v_uv * virtual_size - 0.5;\n"
+        "    vec2 v_base = floor(v_texel);\n"
+        "    vec2 d = v_texel - v_base;\n"
+        "    vec4 wx = lanczos2_fast(vec4(-1.0, 0.0, 1.0, 2.0) - d.x);\n"
+        "    vec4 wy = lanczos2_fast(vec4(-1.0, 0.0, 1.0, 2.0) - d.y);\n"
+        "    vec4 sx = floor((v_base.x + vec4(-0.5, 0.5, 1.5, 2.5)) / prescale);\n"
+        "    vec4 sy = floor((v_base.y + vec4(-0.5, 0.5, 1.5, 2.5)) / prescale);\n"
+        "    vec4 eqX = 1.0 - abs(sign(sx - sx.x));\n"
+        "    vec4 eqY = 1.0 - abs(sign(sy - sy.x));\n"
+        "    float wx0 = dot(wx, eqX);\n"
+        "    float wx1 = dot(wx, 1.0 - eqX);\n"
+        "    float wy0 = dot(wy, eqY);\n"
+        "    float wy1 = dot(wy, 1.0 - eqY);\n"
+        "    float fx = wx1 / (wx0 + wx1);\n"
+        "    float fy = wy1 / (wy0 + wy1);\n"
+        "    vec2 final_uv = (vec2(sx.x + fx, sy.x + fy) + 0.5) / u_sourceSize;\n"
+        "    gl_FragColor = texture2D(u_tex, final_uv) * v_color;\n"
+        "}\n";
+
+    GLuint lvs = CompileGLShader(GL_VERTEX_SHADER, lanczosVS);
+    GLuint lfs = CompileGLShader(GL_FRAGMENT_SHADER, lanczosFS);
+    glProgLanczos = glCreateProgram();
+    glAttachShader(glProgLanczos, lvs);
+    glAttachShader(glProgLanczos, lfs);
+    glLinkProgram(glProgLanczos);
+    glDeleteShader(lvs);
+    glDeleteShader(lfs);
+
+    locLanczosMVP     = glGetUniformLocation(glProgLanczos, "u_mvp");
+    locLanczosTex     = glGetUniformLocation(glProgLanczos, "u_tex");
+    locLanczosSrcSize = glGetUniformLocation(glProgLanczos, "u_sourceSize");
+    locLanczosOutSize = glGetUniformLocation(glProgLanczos, "u_outputSize");
+    locLanczosScreenY = glGetUniformLocation(glProgLanczos, "u_screenY");
+    attrLanczosPos    = glGetAttribLocation(glProgLanczos, "a_pos");
+    attrLanczosUV     = glGetAttribLocation(glProgLanczos, "a_uv");
+    attrLanczosColor  = glGetAttribLocation(glProgLanczos, "a_color");
+}
+#endif
+
 void SetPerspectiveMatrix(float w, float h, float near, float far)
 {
-    float m[19];
-
     float val = tanf((float)(0.017453292f * w) * 0.5f);
-    m[11]     = 1.0;
-    m[0]      = 1.0 / val;
-    m[1]      = 0.0;
-    m[2]      = 0.0;
-    m[3]      = 0.0;
-    m[4]      = 0.0;
-    m[6]      = 0.0;
-    m[7]      = 0.0;
-    m[8]      = 0.0;
-    m[9]      = 0.0;
-    m[12]     = 0.0;
-    m[13]     = 0.0;
-    m[15]     = 0.0;
-    m[5]      = 1.0 / (val * h);
-    m[10]     = (far + near) / (far - near);
-    m[14]     = -((far + far) * near) / (far - near);
 #if RETRO_USING_OPENGL
-    glMultMatrixf(m);
+    float aspectScale = 320.0f / (SCREEN_YSIZE * ((float)displaySettings.width / (float)displaySettings.height));
+    memset(glProjMatrix, 0, sizeof(glProjMatrix));
+    glProjMatrix[0]  = (1.0f / val) * aspectScale;
+    glProjMatrix[5]  = 1.0f / (val * h);
+    glProjMatrix[10] = (far + near) / (far - near);
+    glProjMatrix[11] = 1.0f;
+    glProjMatrix[14] = -((far + far) * near) / (far - near);
 #endif
 }
+
 void SetupDrawIndexList()
 {
     int index = 0;
@@ -314,7 +476,9 @@ void SetupDrawIndexList()
         i += 6;
     }
 }
+
 void SetRenderMatrix(MatrixF *matrix) { currentRenderState.renderMatrix = matrix; }
+
 void NewRenderState()
 {
     if (renderStateCount < RENDERSTATE_COUNT) {
@@ -330,12 +494,12 @@ void NewRenderState()
         }
     }
 }
+
 void RenderScene()
 {
 #if RETRO_USING_OPENGL
-    glDisable(GL_TEXTURE_2D);
+    InitGLShaders();
     glDisable(GL_DEPTH_TEST);
-    glDisable(GL_LIGHTING);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_BLEND);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -367,10 +531,6 @@ void RenderScene()
     }
 #endif
 
-#if RETRO_USING_OPENGL
-    glEnableClientState(GL_VERTEX_ARRAY);
-    glLoadIdentity();
-#endif
     if (currentRenderState.indexCount) {
         RenderState *state = &renderStateList[renderStateCount];
         memcpy(state, &currentRenderState, sizeof(RenderState));
@@ -381,191 +541,99 @@ void RenderScene()
         renderStateCount++;
     }
 
-    MatrixF *prevMat   = NULL;
-    bool prevTextures  = false;
     uint prevTexID     = 0;
-    bool prevColors    = false;
-    bool prevNormals   = false;
     bool prevDepth     = false;
     byte prevBlendMode = 0;
 
     for (int i = 0; i < renderStateCount; ++i) {
         RenderState *state = &renderStateList[i];
 
-        if (state->renderMatrix != prevMat) {
-            if (state->renderMatrix) {
 #if RETRO_USING_OPENGL
-                glLoadMatrixf((const GLfloat *)state->renderMatrix);
+        MatrixF mvp;
+        memcpy(&mvp, glProjMatrix, sizeof(MatrixF));
+if (state->renderMatrix) {
+MatrixF model;
+memcpy(&model, state->renderMatrix, sizeof(MatrixF));
+MatrixMultiplyF(&model, &mvp);
+memcpy(&mvp, &model, sizeof(MatrixF));
+}
+if (state->depthTest != prevDepth) {
+if (state->depthTest)
+glEnable(GL_DEPTH_TEST);
+else
+glDisable(GL_DEPTH_TEST);
+prevDepth = state->depthTest;
+}
+if (state->blendMode != prevBlendMode) {
+if (state->blendMode == 0) {
+glDisable(GL_BLEND);
+}
+else {
+glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+glEnable(GL_BLEND);
+}
+prevBlendMode = state->blendMode;
+}
+if (state->useFilter) {
+glUseProgram(glProgLanczos);
+glUniformMatrix4fv(locLanczosMVP, 1, GL_FALSE, (const GLfloat *)&mvp);
+glUniform1i(locLanczosTex, 0);
+glUniform2f(locLanczosSrcSize, (float)textureList[0].width, (float)textureList[0].height);
+glUniform2f(locLanczosOutSize, (float)displaySettings.width, (float)displaySettings.height);
+glUniform1f(locLanczosScreenY, (float)SCREEN_YSIZE);
+glActiveTexture(GL_TEXTURE0);
+glBindTexture(GL_TEXTURE_2D, state->id);
+glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+prevTexID = state->id;
+glEnableVertexAttribArray(attrLanczosPos);
+glVertexAttribPointer(attrLanczosPos, 3, GL_FLOAT, GL_FALSE, sizeof(DrawVertex), &state->vertPtr->vertX);
+glEnableVertexAttribArray(attrLanczosUV);
+glVertexAttribPointer(attrLanczosUV, 2, GL_FLOAT, GL_FALSE, sizeof(DrawVertex), &state->vertPtr->texCoordX);
+glEnableVertexAttribArray(attrLanczosColor);
+glVertexAttribPointer(attrLanczosColor, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(DrawVertex), &state->vertPtr->r);
+glDrawElements(GL_TRIANGLES, state->indexCount, GL_UNSIGNED_SHORT, state->indexPtr);
+glDisableVertexAttribArray(attrLanczosPos);
+glDisableVertexAttribArray(attrLanczosUV);
+glDisableVertexAttribArray(attrLanczosColor);
+}
+else {
+glUseProgram(glProgScene);
+glUniformMatrix4fv(locSceneMVP, 1, GL_FALSE, (const GLfloat *)&mvp);
+glUniform1i(locSceneUseTex, state->useTexture ? 1 : 0);
+glUniform1i(locSceneUseColor, state->useColors ? 1 : 0);
+glUniform1i(locSceneUseNormal, state->useNormals ? 1 : 0);
+glUniform1i(locSceneTex, 0);
+if (state->useTexture && state->id != prevTexID) {
+glActiveTexture(GL_TEXTURE0);
+glBindTexture(GL_TEXTURE_2D, state->id);
+prevTexID = state->id;
+}
+glEnableVertexAttribArray(attrScenePos);
+glVertexAttribPointer(attrScenePos, 3, GL_FLOAT, GL_FALSE, sizeof(DrawVertex), &state->vertPtr->vertX);
+if (state->useTexture) {
+glEnableVertexAttribArray(attrSceneUV);
+glVertexAttribPointer(attrSceneUV, 2, GL_FLOAT, GL_FALSE, sizeof(DrawVertex), &state->vertPtr->texCoordX);
+}
+if (state->useColors) {
+glEnableVertexAttribArray(attrSceneColor);
+glVertexAttribPointer(attrSceneColor, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(DrawVertex), &state->vertPtr->r);
+}
+if (state->useNormals) {
+glEnableVertexAttribArray(attrSceneNormal);
+glVertexAttribPointer(attrSceneNormal, 3, GL_FLOAT, GL_FALSE, sizeof(DrawVertex), &state->vertPtr->normalX);
+}
+glDrawElements(GL_TRIANGLES, state->indexCount, GL_UNSIGNED_SHORT, state->indexPtr);
+glDisableVertexAttribArray(attrScenePos);
+if (state->useTexture)
+glDisableVertexAttribArray(attrSceneUV);
+if (state->useColors)
+glDisableVertexAttribArray(attrSceneColor);
+if (state->useNormals)
+glDisableVertexAttribArray(attrSceneNormal);
+}
 #endif
-                prevMat = state->renderMatrix;
-            }
-            else {
-#if RETRO_USING_OPENGL
-                glLoadIdentity();
-#endif
-                prevMat = NULL;
-            }
-        }
-
-#if RETRO_USING_OPENGL
-        glVertexPointer(3, GL_FLOAT, sizeof(DrawVertex), &state->vertPtr->vertX);
-#endif
-        if (state->useTexture) {
-            if (!prevTextures) {
-#if RETRO_USING_OPENGL
-                glEnable(GL_TEXTURE_2D);
-                glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-#endif
-            }
-#if RETRO_USING_OPENGL
-            glTexCoordPointer(2, GL_FLOAT, sizeof(DrawVertex), &state->vertPtr->texCoordX);
-#endif
-            prevTextures = true;
-            if (state->id != prevTexID) {
-#if RETRO_USING_OPENGL
-                glBindTexture(GL_TEXTURE_2D, state->id);
-#endif
-                prevTexID = state->id;
-            }
-        }
-        else {
-            if (prevTextures) {
-#if RETRO_USING_OPENGL
-                glDisable(GL_TEXTURE_2D);
-                glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-#endif
-            }
-            prevTextures = false;
-        }
-
-        if (state->useColors) {
-#if RETRO_USING_OPENGL
-            if (!prevColors)
-                glEnableClientState(GL_COLOR_ARRAY);
-            glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(DrawVertex), &state->vertPtr->r);
-#endif
-            prevColors = true;
-        }
-        else {
-#if RETRO_USING_OPENGL
-            if (prevColors)
-                glDisableClientState(GL_COLOR_ARRAY);
-#endif
-            prevColors = false;
-        }
-
-        if (state->useNormals) {
-            if (!prevNormals) {
-#if RETRO_USING_OPENGL
-                glEnableClientState(GL_NORMAL_ARRAY);
-                glEnable(GL_LIGHTING);
-#endif
-            }
-#if RETRO_USING_OPENGL
-            glNormalPointer(GL_FLOAT, sizeof(DrawVertex), &state->vertPtr->normalX);
-#endif
-            prevNormals = true;
-        }
-        else {
-            if (prevNormals) {
-#if RETRO_USING_OPENGL
-                glDisableClientState(GL_NORMAL_ARRAY);
-                glDisable(GL_LIGHTING);
-#endif
-            }
-            prevNormals = false;
-        }
-
-        if (state->depthTest) {
-#if RETRO_USING_OPENGL
-            if (!prevDepth)
-                glEnable(GL_DEPTH_TEST);
-#endif
-            prevDepth = true;
-        }
-        else {
-#if RETRO_USING_OPENGL
-            if (prevDepth)
-                glDisable(GL_DEPTH_TEST);
-#endif
-            prevDepth = false;
-        }
-
-        if (state->blendMode != prevBlendMode) {
-            switch (state->blendMode) {
-                default: prevBlendMode = state->blendMode; break;
-                case 0:
-#if RETRO_USING_OPENGL
-                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                    glDisable(GL_BLEND);
-#endif
-                    prevBlendMode = 0;
-                    break;
-                case 1:
-#if RETRO_USING_OPENGL
-                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                    glEnable(GL_BLEND);
-#endif
-                    prevBlendMode = 1;
-                    break;
-                case 2:
-#if RETRO_USING_OPENGL
-                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                    glEnable(GL_BLEND);
-#endif
-                    prevBlendMode = 2;
-                    break;
-                case 3:
-#if RETRO_USING_OPENGL
-                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-                    glEnable(GL_BLEND);
-#endif
-                    prevBlendMode = 3;
-                    break;
-            }
-        }
-
-        if (state->useFilter && mixFiltersOnJekyll) {
-#if RETRO_USING_OPENGL
-            glGetIntegerv(GL_FRAMEBUFFER_BINDING, &defaultFramebuffer);
-            glBindFramebuffer(GL_FRAMEBUFFER, framebufferHiRes);
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, Engine.scalingMode ? GL_LINEAR : GL_NEAREST);
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, Engine.scalingMode ? GL_LINEAR : GL_NEAREST);
-            glVertexPointer(3, GL_FLOAT, sizeof(DrawVertex), screenBufferVertexList);
-            glTexCoordPointer(2, GL_FLOAT, sizeof(DrawVertex), &screenBufferVertexList[6]);
-            glViewport(0, 0, GFX_LINESIZE_DOUBLE, SCREEN_YSIZE * 2);
-            glPushMatrix();
-            glLoadIdentity();
-            glMatrixMode(GL_PROJECTION);
-            glPushMatrix();
-            glLoadIdentity();
-            glDrawElements(GL_TRIANGLES, state->indexCount, GL_UNSIGNED_SHORT, state->indexPtr);
-
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebuffer);
-            glBindTexture(GL_TEXTURE_2D, renderbufferHiRes);
-            glVertexPointer(3, GL_FLOAT, sizeof(DrawVertex), state->vertPtr);
-            glTexCoordPointer(2, GL_FLOAT, sizeof(DrawVertex), &state->vertPtr->texCoordX);
-            glViewport(displaySettings.offsetX, 0, displaySettings.width, displaySettings.height);
-            glPopMatrix();
-            glMatrixMode(GL_MODELVIEW);
-            glPopMatrix();
-#endif
-        }
-
-#if RETRO_USING_OPENGL
-        glDrawElements(GL_TRIANGLES, state->indexCount, GL_UNSIGNED_SHORT, state->indexPtr);
-#endif
-    }
-
-#if RETRO_USING_OPENGL
-    glDisableClientState(GL_VERTEX_ARRAY);
-    if (prevTextures)
-        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
-    if (prevColors)
-        glDisableClientState(GL_COLOR_ARRAY);
-#endif
+}
 }
 
 int stb_read_cb(void *user, char *data, int size)
