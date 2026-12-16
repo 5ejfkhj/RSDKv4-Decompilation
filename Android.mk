@@ -83,6 +83,6 @@ LOCAL_SRC_FILES := $(subst jni/src/, , $(WILDCARD_SETUP))
 
 LOCAL_SHARED_LIBRARIES := SDL2 libogg libvorbis
 
-LOCAL_LDLIBS := -lGLESv1_CM -llog
+LOCAL_LDLIBS := -lGLESv2 -llog
 
 include $(BUILD_SHARED_LIBRARY)
