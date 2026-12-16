@@ -80,7 +80,7 @@ int InitRenderDevice()
 #else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 #endif
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
@@ -96,9 +96,9 @@ int InitRenderDevice()
     int h          = landscape ? dm.w : dm.h;
     int w          = landscape ? dm.h : dm.w;
 
-    SCREEN_XSIZE = ((float)SCREEN_YSIZE * h / w);
-    if (SCREEN_XSIZE % 2)
-        ++SCREEN_XSIZE;
+if (SCREEN_XSIZE_CONFIG != 424)
+    SCREEN_XSIZE = SCREEN_XSIZE_CONFIG;
+else { SCREEN_XSIZE = ((float)SCREEN_YSIZE * h / w); if (SCREEN_XSIZE % 2) ++SCREEN_XSIZE; }
 #endif
 
     SCREEN_CENTERX = SCREEN_XSIZE / 2;
@@ -220,21 +220,17 @@ int InitRenderDevice()
 
     glClearColor(0.0, 0.0, 0.0, 1.0);
 
-    glDisable(GL_LIGHTING);
-    glEnable(GL_TEXTURE_2D);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_DITHER);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_BLEND);
     glEnable(GL_CULL_FACE);
 
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
 
 #if RETRO_PLATFORM == RETRO_ANDROID
     Engine.windowScale     = 1;
-    displaySettings.width  = SCREEN_XSIZE;
-    displaySettings.height = SCREEN_YSIZE;
+    displaySettings.width  = h;
+    displaySettings.height = w;
 #else
     displaySettings.width  = SCREEN_XSIZE_CONFIG * Engine.windowScale;
     displaySettings.height = SCREEN_YSIZE * Engine.windowScale;
@@ -252,15 +248,6 @@ int InitRenderDevice()
         int b               = (c & 0b0000000000011111) << 3;
         gfxPalette16to32[c] = (0xFF << 24) | (b << 16) | (g << 8) | (r << 0);
     }
-
-    float lightAmbient[4] = { 2.0, 2.0, 2.0, 1.0 };
-    float lightDiffuse[4] = { 1.0, 1.0, 1.0, 1.0 };
-    float lightPos[4]     = { 0.0, 0.0, 0.0, 1.0 };
-
-    glLightfv(GL_LIGHT0, GL_AMBIENT, lightAmbient);
-    glLightfv(GL_LIGHT0, GL_DIFFUSE, lightDiffuse);
-    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
-    glEnable(GL_LIGHT0);
 
 #if RETRO_PLATFORM == RETRO_ANDROID
     Engine.startFullScreen = true;
@@ -743,7 +730,6 @@ void SetupViewport()
     SCREEN_CENTERX_F = aspect * SCREEN_CENTERY;
 
 #if RETRO_USING_OPENGL
-    glScalef(320.0f / (SCREEN_YSIZE * aspect), 1.0, 1.0);
 #endif
 
     SetPerspectiveMatrix(90.0, 0.75, 1.0, 5000.0);
@@ -761,8 +747,6 @@ void SetupViewport()
     Engine.useHighResAssets = displaySettings.height > (SCREEN_YSIZE * 2);
 
 #if RETRO_USING_OPENGL
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
 #endif
 
     int width2 = 0;
@@ -839,64 +823,8 @@ void SetupViewport()
     textureList[0].widthN  = 1.0f / texWidth;
     textureList[0].heightN = 1.0f / texHeight;
 
-    if (Engine.useHighResAssets) {
-#if RETRO_USING_OPENGL
-        if (framebufferHiRes != -1)
-            glDeleteFramebuffers(1, &framebufferHiRes);
-        if (renderbufferHiRes != -1)
-            glDeleteTextures(1, &renderbufferHiRes);
-        framebufferHiRes  = -1;
-        renderbufferHiRes = -1;
-
-        glGenFramebuffers(1, &framebufferHiRes);
-        glBindFramebuffer(GL_FRAMEBUFFER, framebufferHiRes);
-        glGenTextures(1, &renderbufferHiRes);
-        glBindTexture(GL_TEXTURE_2D, renderbufferHiRes);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, Engine.scalingMode ? GL_LINEAR : GL_NEAREST);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, Engine.scalingMode ? GL_LINEAR : GL_NEAREST);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, texWidth << 1, texHeight << 1, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, 0);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, renderbufferHiRes, 0);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glBindTexture(GL_TEXTURE_2D, 0);
+    mixFiltersOnJekyll = false;
 #endif
-
-        float w                    = (((((GFX_LINESIZE >> 16) * 65536.0) + GFX_LINESIZE) + 0.5) * textureList[0].widthN) - 0.001;
-        float h                    = (SCREEN_YSIZE * textureList[0].heightN) - 0.001;
-        screenBufferVertexList[0]  = -1.0;
-        screenBufferVertexList[1]  = 1.0;
-        screenBufferVertexList[2]  = 1.0;
-        screenBufferVertexList[6]  = 0.0;
-        screenBufferVertexList[9]  = 1.0;
-        screenBufferVertexList[10] = 1.0;
-        screenBufferVertexList[11] = 1.0;
-        screenBufferVertexList[7]  = h;
-        screenBufferVertexList[16] = h;
-        screenBufferVertexList[18] = -1.0;
-        screenBufferVertexList[19] = -1.0;
-        screenBufferVertexList[20] = 1.0;
-        screenBufferVertexList[24] = 0.0;
-        screenBufferVertexList[25] = 0.0;
-        screenBufferVertexList[27] = 1.0;
-        screenBufferVertexList[28] = -1.0;
-        screenBufferVertexList[29] = 1.0;
-        screenBufferVertexList[15] = w;
-        screenBufferVertexList[34] = 0.0;
-        screenBufferVertexList[33] = w;
-    }
-    else {
-#if RETRO_USING_OPENGL
-        if (framebufferHiRes != -1)
-            glDeleteFramebuffers(1, &framebufferHiRes);
-        if (renderbufferHiRes != -1)
-            glDeleteTextures(1, &renderbufferHiRes);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-        framebufferHiRes  = -1;
-        renderbufferHiRes = -1;
-#endif
-    }
 
     bool transfer = false;
 #if RETRO_USING_OPENGL
