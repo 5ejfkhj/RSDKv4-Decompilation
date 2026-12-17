@@ -14,7 +14,7 @@ set(VORBIS_FLAGS -ffast-math -fsigned-char -O2 -fPIC -DPIC -DBYTE_ORDER=LITTLE_E
 target_link_libraries(RetroEngine
     android
     EGL
-    GLESv1_CM
+    GLESv2
     log
     z
     jnigraphics
