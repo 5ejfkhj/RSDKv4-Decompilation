@@ -824,7 +824,6 @@ void SetupViewport()
     textureList[0].heightN = 1.0f / texHeight;
 
     mixFiltersOnJekyll = false;
-#endif
 
     bool transfer = false;
 #if RETRO_USING_OPENGL
